@@ -33,19 +33,34 @@
   "homepage": "https://mrodrig.github.io/deeks",
   "dependencies": {},
   "devDependencies": {
-    "@types/mocha": "10.0.1",
-    "@types/node": "18.15.3",
-    "@typescript-eslint/eslint-plugin": "5.55.0",
-    "@typescript-eslint/parser": "5.55.0",
-    "eslint": "8.36.0",
-    "eslint-config-google": "0.14.0",
-    "eslint-plugin-import": "2.27.5",
-    "mocha": "10.8.2",
-    "nyc": "15.1.0",
-    "ts-node": "10.9.1",
-    "typescript": "5.0.2"
+    "@eslint/eslintrc": "3.3.7",
+    "@eslint/js": "10.0.1",
+    "@types/mocha": "10.0.10",
+    "@types/node": "22.19.15",
+    "@typescript-eslint/eslint-plugin": "8.75.0",
+    "@typescript-eslint/parser": "8.75.0",
+    "eslint": "10.17.0",
+    "eslint-import-resolver-typescript": "4.4.6",
+    "eslint-plugin-import-x": "4.19.0",
+    "mocha": "12.0.3",
+    "nyc": "18.0.0",
+    "ts-node": "10.9.2",
+    "typescript": "5.9.3"
   },
   "engines": {
-    "node": ">= 16"
+    "node": ">= 20.19.0"
+  },
+  "overrides": {
+    "brace-expansion": "1.1.22",
+    "diff": "9.0.0",
+    "glob": "15.0.3",
+    "js-yaml": "5.6.0",
+    "uuid": "11.1.1",
+    "mocha": {
+      "minimatch": "11.0.12"
+    },
+    "test-exclude": {
+      "minimatch": "11.0.12"
+    }
   }
 }
