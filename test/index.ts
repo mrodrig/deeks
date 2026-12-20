@@ -420,6 +420,45 @@ describe('deeks Module', () => {
                 assert.deepEqual(keys, ['list.0.a', 'list.1.a']);
                 done();
             });
+
+            it('[arrayIndexesAsKeys] should keep primitive array elements in index order', (done) => {
+                const testObj = {
+                        list: [1, 2, 3]
+                    },
+                    options = {
+                        arrayIndexesAsKeys: true
+                    },
+                    keys = deepKeys(testObj, options);
+
+                assert.deepEqual(keys, ['list.0', 'list.1', 'list.2']);
+                done();
+            });
+
+            it('[arrayIndexesAsKeys] should keep arrays inside arrays in index order', (done) => {
+                const testObj = {
+                        list: [[1, 2], [3, 4]]
+                    },
+                    options = {
+                        arrayIndexesAsKeys: true
+                    },
+                    keys = deepKeys(testObj, options);
+
+                assert.deepEqual(keys, ['list.0', 'list.1']);
+                done();
+            });
+
+            it('[arrayIndexesAsKeys] should keep primitive and object elements in index order together', (done) => {
+                const testObj = {
+                        list: [1, { a: 2 }, 3]
+                    },
+                    options = {
+                        arrayIndexesAsKeys: true
+                    },
+                    keys = deepKeys(testObj, options);
+
+                assert.deepEqual(keys, ['list.0', 'list.1.a', 'list.2']);
+                done();
+            });
         });
     });
 
@@ -919,6 +958,19 @@ describe('deeks Module', () => {
                 assert.equal(Array.isArray(keys), true);
                 assert.equal(keys.length, 1);
                 assert.deepEqual(keys, [ ['list.0.a', 'list.1.a'] ]);
+                done();
+            });
+
+            it('[arrayIndexesAsKeys] should keep primitive array elements in index order', (done) => {
+                const testList = [{
+                        list: [1, 2, 3]
+                    }],
+                    options = {
+                        arrayIndexesAsKeys: true
+                    },
+                    keys = deepKeysFromList(testList, options);
+
+                assert.deepEqual(keys, [ ['list.0', 'list.1', 'list.2'] ]);
                 done();
             });
         });
