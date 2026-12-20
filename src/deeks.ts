@@ -50,7 +50,7 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
 
     // Iterative recursion simulation using an explicit stack of frames so we preserve
     // left-to-right processing order (matching the recursive implementation).
-    interface Frame { obj: Record<string, unknown>; keys: string[]; i: number; basePath: string }
+    interface Frame { obj: Record<string, unknown>; keys: string[]; i: number; basePath: string; leaf?: string }
     const rootKeys = Object.keys(data);
     // mark root as visited to match recursive entry behavior
     visited.add(data as unknown as object);
@@ -58,6 +58,14 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
 
     while (stack.length) {
         const frame = stack[stack.length - 1];
+
+        if (frame.leaf !== undefined) {
+            // A leaf held on the stack keeps the order of the frame that pushed it:
+            // array elements are pushed in reverse, so they are emitted in index order.
+            result.push(frame.leaf);
+            stack.pop();
+            continue;
+        }
 
         if (frame.i >= frame.keys.length) {
             // finished this object
@@ -84,8 +92,10 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
                             stack.push({ obj: elem as Record<string, unknown>, keys: Object.keys(elem as Record<string, unknown>), i: 0, basePath: elemPath });
                         }
                     } else {
-                        // non-object -> behave like leaf (original recursion would have produced the index path)
-                        result.push(elemPath);
+                        // non-object -> behave like leaf (original recursion would have produced the index path).
+                        // Push it like the frames above rather than emitting it here: this loop runs in reverse,
+                        // so pushing keeps primitive elements in the same index order as object elements.
+                        stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elemPath });
                     }
                 }
             } else {
