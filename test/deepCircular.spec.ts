@@ -31,14 +31,14 @@ describe('deep circular stress (automated)', function () {
 
     // Integrate additional coverage-focused tests here so they run under the
     // same "deep circular stress (automated)" section.
-    it('deepKeysFromList returns [] for repeated documents (visited guard)', () => {
+    it('deepKeysFromList returns the keys of repeated documents every time', () => {
         const obj: any = { a: 1 };
         const list = [obj, obj];
 
         const keys = deepKeysFromList(list as object[]);
 
         assert.equal(Array.isArray(keys), true);
-        assert.deepEqual(keys, [['a'], []]);
+        assert.deepEqual(keys, [['a'], ['a']]);
     });
 
     it('arrayIndexesAsKeys includes numeric index paths for non-object entries', () => {
@@ -69,24 +69,77 @@ describe('deep circular stress (automated)', function () {
         assert.deepEqual(keys, ['outer.arr.0']);
     });
 
-    it('arrayIndexesAsKeys does not re-traverse the same object repeated in an array', () => {
+    it('arrayIndexesAsKeys returns the keys of every position of an object repeated in an array', () => {
         const shared = { a: 1 };
         const testObj = { arr: [shared, shared] };
         const keys = deepKeys(testObj, { arrayIndexesAsKeys: true });
 
-        // Only one set of keys should be produced for the shared object
         assert.equal(Array.isArray(keys), true);
-        assert.deepEqual(keys.sort(), ['arr.1.a'].sort());
+        assert.deepEqual(keys, ['arr.0.a', 'arr.1.a']);
     });
 
-    it('does not re-traverse the same nested object (visited prevents duplicate traversal)', () => {
+    it('returns the keys of a shared nested object at every path', () => {
+        const shared: any = { x: 1, y: { z: 2 } };
+        const testObj: any = { a: shared, b: shared, c: { d: shared.y } };
+
+        assert.deepEqual(deepKeys(testObj), ['a.x', 'a.y.z', 'b.x', 'b.y.z', 'c.d.z']);
+    });
+
+    it('returns the keys of an object shared by several documents for each of them', () => {
+        const shared: any = { x: 1 };
+
+        assert.deepEqual(deepKeysFromList([{ a: shared }, { a: shared }, { b: shared }]), [['a.x'], ['a.x'], ['b.x']]);
+    });
+
+    it('expandArrayObjects returns the keys of a shared object in every array', () => {
+        const shared: any = { x: 1 };
+
+        assert.deepEqual(deepKeys({ a: [shared, shared], b: [shared] }, { expandArrayObjects: true }), ['a.x', 'b.x']);
+    });
+
+    it('returns the keys of a shared object next to a circular reference', () => {
         const shared: any = { x: 1 };
         const testObj: any = { a: shared, b: shared };
+        testObj.self = testObj;
 
-        const keys = deepKeys(testObj);
+        assert.deepEqual(deepKeys(testObj), ['a.x', 'b.x']);
+    });
 
-        assert.equal(Array.isArray(keys), true);
-        // 'a.x' should be present but 'b.x' should not because the object was already visited
-        assert.deepEqual(keys, ['a.x']);
+    it('only follows objects with a circular reference once', () => {
+        const self: any = { n: 1 };
+        self.self = self;
+        assert.deepEqual(deepKeys(self), ['n']);
+        assert.deepEqual(deepKeys({ a: self, b: self }), ['a.n']);
+        assert.deepEqual(deepKeysFromList([self, self]), [['n'], []]);
+
+        const first: any = { n: 1 }, second: any = { n: 2, next: first };
+        first.next = second;
+        assert.deepEqual(deepKeys({ list: [first, second] }, { arrayIndexesAsKeys: true }), ['list.0.n', 'list.1.n']);
+
+        const parent: any = { n: 1, children: [] };
+        parent.children.push({ n: 2, parent }, { n: 3, parent });
+        assert.deepEqual(deepKeys(parent, { expandArrayObjects: true }), ['n', 'children.n']);
+        assert.deepEqual(deepKeys(parent, { arrayIndexesAsKeys: true }), ['n', 'children.0.n', 'children.1.n']);
+
+        const list: any[] = [];
+        list.push(list, { n: 1 });
+        assert.deepEqual(deepKeys({ list }, { arrayIndexesAsKeys: true }), ['list.0', 'list.1.n']);
+    });
+
+    it('handles many objects that all refer to each other', () => {
+        // Following every path through this grid would take exponential time
+        const size = 30;
+        const cells: any[][] = Array.from({ length: size }, () => Array.from({ length: size }, () => ({ n: 1 })));
+        cells.forEach((row, y) => row.forEach((cell, x) => {
+            cell.left = row[x - 1] ?? null;
+            cell.right = row[x + 1] ?? null;
+            cell.up = cells[y - 1]?.[x] ?? null;
+            cell.down = cells[y + 1]?.[x] ?? null;
+        }));
+
+        const keys = deepKeys(cells[0][0]);
+
+        // each cell once, and the missing neighbors on the four edges
+        assert.equal(keys.length, size * size + 4 * size);
     });
 });
