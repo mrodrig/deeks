@@ -144,7 +144,8 @@ function processArrayKeys(subArray: object[], currentKeyPath: string, options: D
             if (Array.isArray(schemaKeys) && schemaKeys.length === 0) {
                 return [currentKeyPath];
             }
-            return schemaKeys.map((subKey) => buildKeyName(currentKeyPath, escapeNestedDotsIfSpecified(subKey, options)));
+            // The dots in the keys of these paths were already escaped when the paths were generated
+            return schemaKeys.map((subKey) => buildKeyName(currentKeyPath, subKey));
         });
 
         return utils.unique(utils.flatten(subArrayKeys));

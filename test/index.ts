@@ -380,6 +380,30 @@ describe('deeks Module', () => {
                 done();
             });
 
+            it('[expandArrayObjects, escapeNestedDots] should only escape the dots that appear in keys of objects in arrays', (done) => {
+                const options = {
+                        expandArrayObjects: true,
+                        escapeNestedDots: true
+                    },
+                    testObj = {
+                        list: [
+                            { nested: { value: 1 } },
+                            { items: [{ value: 1, deeper: [{ value: 1 }] }] },
+                            { 'dotted.key': 1, items: [{ 'dotted.key': { value: 1 } }] }
+                        ]
+                    },
+                    keys = deepKeys(testObj, options);
+
+                assert.deepEqual(keys, [
+                    'list.nested.value',
+                    'list.items.value',
+                    'list.items.deeper.value',
+                    'list.dotted\\.key',
+                    'list.items.dotted\\.key.value'
+                ]);
+                done();
+            });
+
             it('[ignoreEmptyArrays] should ignore empty arrays when generating key list and when specified', (done) => {
                 const testObj = {
                         a: {
