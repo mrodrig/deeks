@@ -6,10 +6,22 @@ import * as utils from './utils';
 export * from './types';
 
 interface TraversalState {
+    // every object that was traversed so far
     visited: WeakSet<object>;
-    // whether an object leads to a circular reference, for each object where this had to be checked
-    circular: WeakMap<object, boolean>;
+    // the objects that are being traversed, from the document to the current object
+    active: Set<object>;
 }
+
+/**
+ * How an object is traversed:
+ *  - first: it was not traversed before
+ *  - shared: it was, and only the objects that are being traversed can make it circular,
+ *      so everything in it can be traversed again
+ *  - circular: it was, and it leads to other circular references. Its own keys are returned
+ *      again, but not those of the circular objects in it, as following every path between
+ *      objects that all refer to each other takes exponential time
+ */
+type Traversal = 'first' | 'shared' | 'circular';
 
 /**
  * Return the deep keys list for a single document
@@ -19,10 +31,10 @@ interface TraversalState {
  */
 export function deepKeys(object: object, options?: DeeksOptions): string[] {
     const parsedOptions = mergeOptions(options);
-    const state = { visited: new WeakSet<object>(), circular: new WeakMap<object, boolean>() };
+    const state = { visited: new WeakSet<object>(), active: new Set<object>() };
 
     if (typeof object === 'object' && object !== null) {
-        return generateDeepKeysList('', object as Record<string, unknown>, parsedOptions, state);
+        return generateDeepKeysList('', object as Record<string, unknown>, parsedOptions, state, 'first');
     }
     return [];
 }
@@ -36,32 +48,37 @@ export function deepKeys(object: object, options?: DeeksOptions): string[] {
 export function deepKeysFromList(list: object[], options?: DeeksOptions, visited?: WeakSet<object>): string[][] {
     return generateKeysForEach(list, mergeOptions(options), {
         visited: visited ?? new WeakSet<object>(),
-        circular: new WeakMap<object, boolean>()
-    });
+        active: new Set<object>()
+    }, 'first');
 }
 
-function generateKeysForEach(list: object[], options: DeeksOptions, state: TraversalState): string[][] {
+function generateKeysForEach(list: object[], options: DeeksOptions, state: TraversalState, parent: Traversal): string[][] {
     return list.map((document: object): string[] => { // for each document
         if (typeof document === 'object' && document !== null) {
-            if (shouldSkip(document, options, state)) {
-                return [];
-            }
-
             // if the data at the key is a document, then we retrieve the subHeading starting with an empty string heading and the doc
-            return generateDeepKeysList('', document as Record<string, unknown>, options, state);
+            return generateDeepKeysList('', document as Record<string, unknown>, options, state, parent);
         }
         return [];
     });
 }
 
 /**
- * Returns whether an object was already traversed and must not be traversed again.
- * This only applies to objects that lead to a circular reference. Any other object can
- * be shared by several key paths, and each of them has its own keys.
+ * Returns how to traverse an object that is found while traversing its parent, or null to skip it
  */
-function shouldSkip(object: object, options: DeeksOptions, state: TraversalState): boolean {
-    return state.visited.has(object) &&
-        utils.leadsToCircularReference(object, (item) => getTraversableValues(item, options), state.circular);
+function getTraversal(object: object, parent: Traversal, options: DeeksOptions, state: TraversalState): Traversal | null {
+    if (state.active.has(object)) {
+        return null; // this closes a circular reference
+    }
+    if (parent === 'shared') {
+        return 'shared';
+    }
+    if (!state.visited.has(object)) {
+        return 'first';
+    }
+    if (!utils.leadsToCircularReference(object, (item) => getTraversableValues(item, options), state.active)) {
+        return 'shared';
+    }
+    return parent === 'first' ? 'circular' : null;
 }
 
 /**
@@ -74,16 +91,14 @@ function getTraversableValues(item: object, options: DeeksOptions): object[] {
         (Array.isArray(item) || (Array.isArray(value) ? traverseArrays : options.expandNestedObjects)));
 }
 
-function generateDeepKeysList(heading: string, data: Record<string, unknown>, options: DeeksOptions, state: TraversalState): string[] {
+function generateDeepKeysList(heading: string, data: Record<string, unknown>, options: DeeksOptions, state: TraversalState, parent: Traversal): string[] {
     const result: string[] = [];
 
     // Iterative recursion simulation using an explicit stack of frames so we preserve
     // left-to-right processing order (matching the recursive implementation).
-    interface Frame { obj: Record<string, unknown>; keys: string[]; i: number; basePath: string; leaf?: string }
-    const rootKeys = Object.keys(data);
-    // mark root as visited to match recursive entry behavior
-    state.visited.add(data as unknown as object);
-    const stack: Frame[] = [{ obj: data, keys: rootKeys, i: 0, basePath: heading }];
+    // The keys are only set once the traversal of the object has started.
+    interface Frame { obj: Record<string, unknown>; traversal: Traversal; keys?: string[]; i: number; basePath: string; leaf?: string }
+    const stack: Frame[] = [{ obj: data, traversal: parent, i: 0, basePath: heading }];
 
     while (stack.length) {
         const frame = stack[stack.length - 1];
@@ -96,8 +111,21 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
             continue;
         }
 
+        if (!frame.keys) {
+            const traversal = getTraversal(frame.obj, frame.traversal, options, state);
+            if (!traversal) {
+                stack.pop();
+                continue;
+            }
+            frame.traversal = traversal;
+            frame.keys = Object.keys(frame.obj);
+            state.visited.add(frame.obj);
+            state.active.add(frame.obj);
+        }
+
         if (frame.i >= frame.keys.length) {
             // finished this object
+            state.active.delete(frame.obj);
             stack.pop();
             continue;
         }
@@ -116,27 +144,21 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
                     const elem = arr[idx];
                     const elemPath = buildKeyName(keyName, String(idx));
                     if (typeof elem === 'object' && elem !== null && !Array.isArray(elem)) {
-                        if (!shouldSkip(elem, options, state)) {
-                            state.visited.add(elem);
-                            stack.push({ obj: elem as Record<string, unknown>, keys: Object.keys(elem as Record<string, unknown>), i: 0, basePath: elemPath });
-                        }
+                        stack.push({ obj: elem as Record<string, unknown>, traversal: frame.traversal, i: 0, basePath: elemPath });
                     } else {
                         // non-object -> behave like leaf (original recursion would have produced the index path).
                         // Push it like the frames above rather than emitting it here: this loop runs in reverse,
                         // so pushing keeps primitive elements in the same index order as object elements.
-                        stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elemPath });
+                        stack.push({ obj: {}, traversal: frame.traversal, i: 0, basePath: '', leaf: elemPath });
                     }
                 }
             } else {
-                // value is an object -> push its frame (unless it is circular and already visited)
-                if (!shouldSkip(value as object, options, state)) {
-                    state.visited.add(value as object);
-                    stack.push({ obj: value as Record<string, unknown>, keys: Object.keys(value as Record<string, unknown>), i: 0, basePath: keyName });
-                }
+                // value is an object -> push its frame
+                stack.push({ obj: value as Record<string, unknown>, traversal: frame.traversal, i: 0, basePath: keyName });
             }
         } else if (options.expandArrayObjects && Array.isArray(value)) {
             // call helper and append its results in order
-            const subKeys = processArrayKeys(value as object[], keyName, options, state) as string[];
+            const subKeys = processArrayKeys(value as object[], keyName, options, state, frame.traversal) as string[];
             for (const k of subKeys) {
                 result.push(k as string);
             }
@@ -160,8 +182,9 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
  * @param options
  * @returns {*}
  */
-function processArrayKeys(subArray: object[], currentKeyPath: string, options: DeeksOptions, state: TraversalState) {
-    let subArrayKeys = generateKeysForEach(subArray, options, state);
+function processArrayKeys(subArray: object[], currentKeyPath: string, options: DeeksOptions, state: TraversalState, parent: Traversal) {
+    // an object that is repeated in the array has the same keys every time
+    let subArrayKeys = generateKeysForEach([...new Set(subArray)], options, state, parent);
 
     if (!subArray.length) {
         return options.ignoreEmptyArraysWhenExpanding ? [] : [currentKeyPath];

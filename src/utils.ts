@@ -18,42 +18,34 @@ export function isDocumentToRecurOn(val: unknown) {
 }
 
 /**
- * Returns whether following the values of an object ends up at an object that is already being followed.
- * The answers are stored in `known`, so that no object has to be followed more than once.
+ * Returns whether following the values of an object leads to a circular reference, other than
+ * one through the object itself or through one of the objects in `active`. An object that only
+ * refers to itself does not count, as there is nothing else to follow.
  * @param object Object to follow
  * @param getValues Returns the objects that can be reached directly from the provided one
- * @param known Answers from previous calls
+ * @param active Objects that are not followed
  */
-export function leadsToCircularReference(object: object, getValues: (object: object) => object[], known: WeakMap<object, boolean>): boolean {
-    // Objects that are being followed, each with its values that are still to be followed.
+export function leadsToCircularReference(object: object, getValues: (object: object) => object[], active: Set<object>): boolean {
+    const followed = new Set<object>([object]);
+    const path = new Set<object>();
     // This is not recursive, so that deeply nested data does not overflow the stack
-    const path = new Map<object, object[]>();
-    const stack: object[] = [];
-    const follow = (item: object) => {
-        path.set(item, getValues(item));
-        stack.push(item);
-    };
-
-    if (!known.has(object)) {
-        follow(object);
-    }
+    const stack = [{ item: object, values: getValues(object) }];
 
     while (stack.length) {
-        const current = stack[stack.length - 1];
-        const next = path.get(current)?.pop();
+        const { item, values } = stack[stack.length - 1];
+        const next = values.pop();
 
         if (!next) {
-            known.set(current, false);
-            path.delete(current);
+            path.delete(item);
             stack.pop();
-        } else if (path.has(next) || known.get(next)) {
-            // every object on the way to this one leads to the same circular reference
-            stack.forEach((item) => known.set(item, true));
-            break;
-        } else if (!known.has(next)) {
-            follow(next);
+        } else if (path.has(next) && next !== item) {
+            return true;
+        } else if (!followed.has(next) && !active.has(next)) {
+            followed.add(next);
+            path.add(next);
+            stack.push({ item: next, values: getValues(next) });
         }
     }
 
-    return known.get(object) === true;
+    return false;
 }
