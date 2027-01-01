@@ -467,7 +467,8 @@ describe('deeks Module', () => {
                     },
                     keys = deepKeys(testObj, options);
 
-                assert.deepEqual(keys, ['list.0', 'list.1']);
+                // With the fix for issue #46, nested arrays are now expanded recursively
+                assert.deepEqual(keys, ['list.0.0', 'list.0.1', 'list.1.0', 'list.1.1']);
                 done();
             });
 

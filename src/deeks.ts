@@ -86,17 +86,7 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
                 for (let idx = arr.length - 1; idx >= 0; idx--) {
                     const elem = arr[idx];
                     const elemPath = buildKeyName(keyName, String(idx));
-                    if (typeof elem === 'object' && elem !== null && !Array.isArray(elem)) {
-                        if (!visited.has(elem as unknown as object)) {
-                            visited.add(elem as unknown as object);
-                            stack.push({ obj: elem as Record<string, unknown>, keys: Object.keys(elem as Record<string, unknown>), i: 0, basePath: elemPath });
-                        }
-                    } else {
-                        // non-object -> behave like leaf (original recursion would have produced the index path).
-                        // Push it like the frames above rather than emitting it here: this loop runs in reverse,
-                        // so pushing keeps primitive elements in the same index order as object elements.
-                        stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elemPath });
-                    }
+                    pushArrayElement(elem, elemPath, stack, visited);
                 }
             } else {
                 // value is an object -> push its frame (if not visited)
@@ -121,6 +111,51 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
     }
 
     return utils.unique(result) as string[];
+}
+
+/**
+ * Helper function to push array elements onto the stack, handling:
+ * - Bug 1: Empty objects {} should emit their index path as a leaf
+ * - Bug 2: Nested arrays should be recursively expanded
+ * @param elem The array element to process
+ * @param elementPath The key path for this element
+ * @param stack The frame stack
+ * @param visited The WeakSet of visited objects
+ */
+function pushArrayElement(elem: unknown, elementPath: string, stack: Array<{ obj: Record<string, unknown>; keys: string[]; i: number; basePath: string; leaf?: string }>, visited: WeakSet<object>): void {
+    if (typeof elem === 'object' && elem !== null) {
+        if (Array.isArray(elem)) {
+            // Bug 2 fix: recursively expand nested arrays
+            if (elem.length > 0) {
+                // Push frames in reverse so they are processed in increasing index order
+                for (let nestedIdx = elem.length - 1; nestedIdx >= 0; nestedIdx--) {
+                    const nestedElem = elem[nestedIdx];
+                    const nestedElemPath = buildKeyName(elementPath, String(nestedIdx));
+                    pushArrayElement(nestedElem, nestedElemPath, stack, visited);
+                }
+            } else {
+                // empty nested array -> emit as leaf path
+                stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elementPath });
+            }
+        } else {
+            // non-array object
+            if (!visited.has(elem as unknown as object)) {
+                visited.add(elem as unknown as object);
+                const objKeys = Object.keys(elem as Record<string, unknown>);
+                if (objKeys.length === 0) {
+                    // Bug 1 fix: empty objects should emit their index path as a leaf
+                    stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elementPath });
+                } else {
+                    stack.push({ obj: elem as Record<string, unknown>, keys: objKeys, i: 0, basePath: elementPath });
+                }
+            }
+        }
+    } else {
+        // primitive value -> behave like leaf (original recursion would have produced the index path).
+        // Push it like the frames above rather than emitting it here: this loop runs in reverse,
+        // so pushing keeps primitive elements in the same index order as object elements.
+        stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elementPath });
+    }
 }
 
 /**
