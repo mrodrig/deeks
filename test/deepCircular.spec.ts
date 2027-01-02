@@ -31,14 +31,14 @@ describe('deep circular stress (automated)', function () {
 
     // Integrate additional coverage-focused tests here so they run under the
     // same "deep circular stress (automated)" section.
-    it('deepKeysFromList returns [] for repeated documents (visited guard)', () => {
+    it('deepKeysFromList traverses repeated documents at each list position', () => {
         const obj: any = { a: 1 };
         const list = [obj, obj];
 
         const keys = deepKeysFromList(list as object[]);
 
         assert.equal(Array.isArray(keys), true);
-        assert.deepEqual(keys, [['a'], []]);
+        assert.deepEqual(keys, [['a'], ['a']]);
     });
 
     it('arrayIndexesAsKeys includes numeric index paths for non-object entries', () => {
@@ -69,24 +69,38 @@ describe('deep circular stress (automated)', function () {
         assert.deepEqual(keys, ['outer.arr.0']);
     });
 
-    it('arrayIndexesAsKeys does not re-traverse the same object repeated in an array', () => {
+    it('arrayIndexesAsKeys stops at a self-referencing array', () => {
+        const arr: any[] = [];
+        arr.push(arr);
+
+        const keys = deepKeys({ arr }, { arrayIndexesAsKeys: true });
+
+        assert.deepEqual(keys, ['arr.0']);
+    });
+
+    it('arrayIndexesAsKeys expands a shared array at each path', () => {
+        const shared = [{ value: 1 }];
+        const keys = deepKeys({ a: shared, b: shared }, { arrayIndexesAsKeys: true });
+
+        assert.deepEqual(keys.sort(), ['a.0.value', 'b.0.value'].sort());
+    });
+
+    it('arrayIndexesAsKeys traverses a shared object at each array position', () => {
         const shared = { a: 1 };
         const testObj = { arr: [shared, shared] };
         const keys = deepKeys(testObj, { arrayIndexesAsKeys: true });
 
-        // Only one set of keys should be produced for the shared object
         assert.equal(Array.isArray(keys), true);
-        assert.deepEqual(keys.sort(), ['arr.1.a'].sort());
+        assert.deepEqual(keys.sort(), ['arr.0.a', 'arr.1.a'].sort());
     });
 
-    it('does not re-traverse the same nested object (visited prevents duplicate traversal)', () => {
+    it('traverses a shared nested object at each path', () => {
         const shared: any = { x: 1 };
         const testObj: any = { a: shared, b: shared };
 
         const keys = deepKeys(testObj);
 
         assert.equal(Array.isArray(keys), true);
-        // 'a.x' should be present but 'b.x' should not because the object was already visited
-        assert.deepEqual(keys, ['a.x']);
+        assert.deepEqual(keys, ['a.x', 'b.x']);
     });
 });
