@@ -153,6 +153,17 @@ describe('deep circular stress (automated)', function () {
         assert.equal(keys.includes('b.x'), true);
     });
 
+    it('only follows the arrays of a shared object if they are expanded', () => {
+        const first: any = { n: 1 }, second: any = { n: 2, first };
+        first.second = second;
+        const shared = { child: { x: 1, list: [first] } };
+        const testObj = { a: shared, b: shared };
+
+        assert.deepEqual(deepKeys(testObj), ['a.child.x', 'a.child.list', 'b.child.x', 'b.child.list']);
+        // the child leads to a circular reference here, so its keys are only returned once
+        assert.deepEqual(deepKeys(testObj, { expandArrayObjects: true }), ['a.child.x', 'a.child.list.n', 'a.child.list.second.n']);
+    });
+
     it('ignores circular references in nested arrays that are not expanded', () => {
         const first: any = {}, second: any = { first };
         first.second = second;
