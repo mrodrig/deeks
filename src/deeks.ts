@@ -13,10 +13,10 @@ export * from './types';
  */
 export function deepKeys(object: object, options?: DeeksOptions): string[] {
     const parsedOptions = mergeOptions(options);
-    const visited = new WeakSet<object>();
+    const visitedArrays = new WeakSet<object>();
 
     if (typeof object === 'object' && object !== null) {
-        return generateDeepKeysList('', object as Record<string, unknown>, parsedOptions, visited);
+        return generateDeepKeysList('', object as Record<string, unknown>, parsedOptions, new Set<object>(), visitedArrays);
     }
     return [];
 }
@@ -25,36 +25,53 @@ export function deepKeys(object: object, options?: DeeksOptions): string[] {
  * Return the deep keys list for all documents in the provided list
  * @param list
  * @param options
+ * @param visited Optional WeakSet used to suppress objects already traversed by the caller
  * @returns Array[Array[String]]
  */
 export function deepKeysFromList(list: object[], options?: DeeksOptions, visited?: WeakSet<object>): string[][] {
     const parsedOptions = mergeOptions(options);
-    const localVisited = visited ?? new WeakSet<object>();
+    return deepKeysFromListWithTraversalState(list, parsedOptions, new Set<object>(), new WeakSet<object>(), visited);
+}
 
+function deepKeysFromListWithTraversalState(list: object[], options: DeeksOptions, ancestors: Set<object>, visitedArrays: WeakSet<object>, visited?: WeakSet<object>): string[][] {
     return list.map((document: object): string[] => { // for each document
         if (typeof document === 'object' && document !== null) {
-            // avoid re-traversing objects we've already seen (circular refs)
-            if (localVisited.has(document)) {
+            // A shared document is allowed at each path, but respect both active
+            // recursion ancestors and an explicitly supplied legacy visited set.
+            if (ancestors.has(document) || visited?.has(document)) {
                 return [];
             }
 
+            visited?.add(document);
+
             // if the data at the key is a document, then we retrieve the subHeading starting with an empty string heading and the doc
-            return generateDeepKeysList('', document as Record<string, unknown>, parsedOptions, localVisited);
+            return generateDeepKeysList('', document as Record<string, unknown>, options, ancestors, visitedArrays, visited);
         }
         return [];
     });
 }
 
-function generateDeepKeysList(heading: string, data: Record<string, unknown>, options: DeeksOptions, visited: WeakSet<object>): string[] {
+function generateDeepKeysList(heading: string, data: Record<string, unknown>, options: DeeksOptions, ancestors: Set<object>, visitedArrays: WeakSet<object>, visited?: WeakSet<object>): string[] {
     const result: string[] = [];
 
     // Iterative recursion simulation using an explicit stack of frames so we preserve
     // left-to-right processing order (matching the recursive implementation).
-    interface Frame { obj: Record<string, unknown>; keys: string[]; i: number; basePath: string; leaf?: string }
+    interface Frame {
+        obj: Record<string, unknown>;
+        keys: string[];
+        i: number;
+        basePath: string;
+        leaf?: string;
+        arr?: unknown[];
+        arrPath?: string;
+        arrDone?: unknown[];
+        entered?: boolean;
+    }
     const rootKeys = Object.keys(data);
-    // mark root as visited to match recursive entry behavior
-    visited.add(data as unknown as object);
-    const stack: Frame[] = [{ obj: data, keys: rootKeys, i: 0, basePath: heading }];
+    // mark root as ancestor (on the active recursion stack)
+    ancestors.add(data as unknown as object);
+    visited?.add(data as unknown as object);
+    const stack: Frame[] = [{ obj: data, keys: rootKeys, i: 0, basePath: heading, entered: true }];
 
     while (stack.length) {
         const frame = stack[stack.length - 1];
@@ -67,8 +84,53 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
             continue;
         }
 
+        if (!frame.arr && !frame.entered) {
+            if (ancestors.has(frame.obj as object) || visited?.has(frame.obj as object)) {
+                stack.pop();
+                continue;
+            }
+            ancestors.add(frame.obj as object);
+            visited?.add(frame.obj as object);
+            frame.entered = true;
+        }
+
+        if (frame.arrDone !== undefined) {
+            visitedArrays.delete(frame.arrDone as object);
+            stack.pop();
+            continue;
+        }
+
+        // Handle array frame: expand nested arrays iteratively
+        if (frame.arr !== undefined) {
+            const arr = frame.arr;
+            const arrPath = frame.arrPath!;
+            stack.pop();
+            // Check for array identity to prevent infinite loops with self-referencing arrays
+            if (visitedArrays.has(arr as object)) {
+                // Already processing this array (circular reference): emit the path as a leaf and skip
+                result.push(arrPath);
+            } else {
+                // Mark this array as being processed
+                visitedArrays.add(arr as object);
+                stack.push({ obj: {}, keys: [], i: 0, basePath: '', arrDone: arr });
+                if (arr.length > 0) {
+                    // Push frames in reverse so they are processed in increasing index order
+                    for (let idx = arr.length - 1; idx >= 0; idx--) {
+                        const elem = arr[idx];
+                        const elemPath = buildKeyName(arrPath, String(idx));
+                        pushArrayElement(elem, elemPath, stack, ancestors, visitedArrays);
+                    }
+                } else {
+                    // empty array -> emit as leaf path
+                    result.push(arrPath);
+                }
+            }
+            continue;
+        }
+
         if (frame.i >= frame.keys.length) {
-            // finished this object
+            // finished this object - remove from ancestors (pop from recursion stack)
+            ancestors.delete(frame.obj as unknown as object);
             stack.pop();
             continue;
         }
@@ -80,24 +142,20 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
         // If nested document or array-as-object via arrayIndexesAsKeys, descend (push new frame)
         if ((options.expandNestedObjects && utils.isDocumentToRecurOn(value)) || (options.arrayIndexesAsKeys && Array.isArray(value) && (value as unknown[]).length)) {
             if (options.arrayIndexesAsKeys && Array.isArray(value)) {
-                // treat array like an object with numeric keys
-                const arr = value as unknown[];
-                // push frames in reverse so they are processed in increasing index order
-                for (let idx = arr.length - 1; idx >= 0; idx--) {
-                    const elem = arr[idx];
-                    const elemPath = buildKeyName(keyName, String(idx));
-                    pushArrayElement(elem, elemPath, stack, visited);
-                }
+                // Treat arrays like objects with numeric keys. Use an array
+                // frame so nested arrays are expanded recursively as well.
+                stack.push({ obj: {}, keys: [], i: 0, basePath: '', arr: value as unknown[], arrPath: keyName });
             } else {
-                // value is an object -> push its frame (if not visited)
-                if (!visited.has(value as unknown as object)) {
-                    visited.add(value as unknown as object);
+                // value is an object -> push its frame (if not on the active recursion stack)
+                // Only skip if the object is currently on the active recursion stack (ancestor)
+                // This allows shared objects at different paths to be processed
+                if (!ancestors.has(value as unknown as object)) {
                     stack.push({ obj: value as Record<string, unknown>, keys: Object.keys(value as Record<string, unknown>), i: 0, basePath: keyName });
                 }
             }
         } else if (options.expandArrayObjects && Array.isArray(value)) {
             // call helper and append its results in order
-            const subKeys = processArrayKeys(value as object[], keyName, options, visited) as string[];
+            const subKeys = processArrayKeys(value as object[], keyName, options, ancestors, visitedArrays, visited) as string[];
             for (const k of subKeys) {
                 result.push(k as string);
             }
@@ -116,38 +174,52 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
 /**
  * Helper function to push array elements onto the stack, handling:
  * - Bug 1: Empty objects {} should emit their index path as a leaf
- * - Bug 2: Nested arrays should be recursively expanded
+ * - Bug 2: Nested arrays should be expanded iteratively (not recursively)
+ * - Issue 1: Self-referencing arrays should be detected and handled using WeakSet
  * @param elem The array element to process
  * @param elementPath The key path for this element
  * @param stack The frame stack
- * @param visited The WeakSet of visited objects
+ * @param ancestors The set of objects currently on the active recursion stack (ancestors)
+ * @param visitedArrays The WeakSet of visited arrays (for circular array detection)
  */
-function pushArrayElement(elem: unknown, elementPath: string, stack: Array<{ obj: Record<string, unknown>; keys: string[]; i: number; basePath: string; leaf?: string }>, visited: WeakSet<object>): void {
+function pushArrayElement(elem: unknown, elementPath: string, stack: Array<{
+    obj: Record<string, unknown>;
+    keys: string[];
+    i: number;
+    basePath: string;
+    leaf?: string;
+    arr?: unknown[];
+    arrPath?: string;
+    arrDone?: unknown[];
+}>, ancestors: Set<object>, visitedArrays: WeakSet<object>): void {
     if (typeof elem === 'object' && elem !== null) {
         if (Array.isArray(elem)) {
-            // Bug 2 fix: recursively expand nested arrays
-            if (elem.length > 0) {
-                // Push frames in reverse so they are processed in increasing index order
-                for (let nestedIdx = elem.length - 1; nestedIdx >= 0; nestedIdx--) {
-                    const nestedElem = elem[nestedIdx];
-                    const nestedElemPath = buildKeyName(elementPath, String(nestedIdx));
-                    pushArrayElement(nestedElem, nestedElemPath, stack, visited);
-                }
+            // Check for array identity to prevent infinite loops with self-referencing arrays.
+            // For const arr = []; arr.push(arr), processing { arr } repeatedly enters this branch.
+            // Track array identity using WeakSet and stop cyclic descent while preserving
+            // ordinary nested-array expansion.
+            if (visitedArrays.has(elem as object)) {
+                // Self-referencing array: emit the path as a leaf
+                stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elementPath });
+            } else if (elem.length > 0) {
+                // Issue 2 fix: Use explicit stack instead of recursive calls.
+                // Schedule nested-array elements on the explicit stack instead of recursing.
+                // Keep the reverse push so index order is preserved.
+                stack.push({ obj: {}, keys: [], i: 0, basePath: '', arr: elem, arrPath: elementPath });
             } else {
                 // empty nested array -> emit as leaf path
                 stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elementPath });
             }
         } else {
             // non-array object
-            if (!visited.has(elem as unknown as object)) {
-                visited.add(elem as unknown as object);
-                const objKeys = Object.keys(elem as Record<string, unknown>);
-                if (objKeys.length === 0) {
-                    // Bug 1 fix: empty objects should emit their index path as a leaf
-                    stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elementPath });
-                } else {
-                    stack.push({ obj: elem as Record<string, unknown>, keys: objKeys, i: 0, basePath: elementPath });
-                }
+            // Only skip if the object is currently on the active recursion stack (ancestor)
+            // This allows shared objects at different paths to be processed
+            const objKeys = Object.keys(elem as Record<string, unknown>);
+            if (objKeys.length === 0) {
+                // Bug 1 fix: empty objects should emit their index path as a leaf
+                stack.push({ obj: {}, keys: [], i: 0, basePath: '', leaf: elementPath });
+            } else {
+                stack.push({ obj: elem as Record<string, unknown>, keys: objKeys, i: 0, basePath: elementPath });
             }
         }
     } else {
@@ -164,10 +236,12 @@ function pushArrayElement(elem: unknown, elementPath: string, stack: Array<{ obj
  * @param subArray
  * @param currentKeyPath
  * @param options
+ * @param ancestors
+ * @param visitedArrays
  * @returns {*}
  */
-function processArrayKeys(subArray: object[], currentKeyPath: string, options: DeeksOptions, visited: WeakSet<object>) {
-    let subArrayKeys = deepKeysFromList(subArray, options, visited);
+function processArrayKeys(subArray: object[], currentKeyPath: string, options: DeeksOptions, ancestors: Set<object>, visitedArrays: WeakSet<object>, visited?: WeakSet<object>) {
+    let subArrayKeys = deepKeysFromListWithTraversalState(subArray, options, ancestors, visitedArrays, visited);
 
     if (!subArray.length) {
         return options.ignoreEmptyArraysWhenExpanding ? [] : [currentKeyPath];
