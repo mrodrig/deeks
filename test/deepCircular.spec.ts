@@ -153,6 +153,15 @@ describe('deep circular stress (automated)', function () {
         assert.equal(keys.includes('b.x'), true);
     });
 
+    it('ignores circular references in nested arrays that are not expanded', () => {
+        const first: any = {}, second: any = { first };
+        first.second = second;
+        const shared = { child: { x: 1, list: [[first]] } };
+
+        assert.deepEqual(deepKeys({ a: shared, b: shared }, { arrayIndexesAsKeys: true }),
+            ['a.child.x', 'a.child.list.0', 'b.child.x', 'b.child.list.0']);
+    });
+
     it('expandArrayObjects handles arrays that repeat the same object at every level', () => {
         let value: any = { leaf: 1 };
         for (let i = 0; i < 50; i++) {
@@ -162,9 +171,10 @@ describe('deep circular stress (automated)', function () {
         assert.deepEqual(deepKeys(value, { expandArrayObjects: true }), ['child.'.repeat(50) + 'leaf']);
     });
 
-    it('handles many objects that all refer to each other', () => {
+    it('handles many objects that all refer to each other', function () {
+        this.timeout(5000);
         // Following every path through this grid would take exponential time
-        const size = 30;
+        const size = 150;
         const cells: any[][] = Array.from({ length: size }, () => Array.from({ length: size }, () => ({ n: 1 })));
         cells.forEach((row, y) => row.forEach((cell, x) => {
             cell.left = row[x - 1] ?? null;

@@ -10,6 +10,8 @@ interface TraversalState {
     visited: WeakSet<object>;
     // the objects that are being traversed, from the document to the current object
     active: Set<object>;
+    // for an object that leads to a circular reference, the objects on the way to it and in it
+    circularPaths: WeakMap<object, Set<object>>;
 }
 
 /**
@@ -31,7 +33,7 @@ type Traversal = 'first' | 'shared' | 'circular';
  */
 export function deepKeys(object: object, options?: DeeksOptions): string[] {
     const parsedOptions = mergeOptions(options);
-    const state = { visited: new WeakSet<object>(), active: new Set<object>() };
+    const state = createState();
 
     if (typeof object === 'object' && object !== null) {
         return generateDeepKeysList('', object as Record<string, unknown>, parsedOptions, state, 'first');
@@ -46,10 +48,11 @@ export function deepKeys(object: object, options?: DeeksOptions): string[] {
  * @returns Array[Array[String]]
  */
 export function deepKeysFromList(list: object[], options?: DeeksOptions, visited?: WeakSet<object>): string[][] {
-    return generateKeysForEach(list, mergeOptions(options), {
-        visited: visited ?? new WeakSet<object>(),
-        active: new Set<object>()
-    }, 'first');
+    return generateKeysForEach(list, mergeOptions(options), createState(visited), 'first');
+}
+
+function createState(visited = new WeakSet<object>()): TraversalState {
+    return { visited, active: new Set<object>(), circularPaths: new WeakMap<object, Set<object>>() };
 }
 
 function generateKeysForEach(list: object[], options: DeeksOptions, state: TraversalState, parent: Traversal): string[][] {
@@ -75,24 +78,51 @@ function getTraversal(object: object, parent: Traversal, options: DeeksOptions, 
     if (!state.visited.has(object)) {
         return 'first';
     }
-    if (!utils.leadsToCircularReference(object, (item) => getTraversableValues(item, options), state.active)) {
+    if (!leadsToCircularReference(object, options, state)) {
         return 'shared';
     }
     return parent === 'first' ? 'circular' : null;
 }
 
 /**
- * Returns the values of an object or array that can be traversed with the provided options
+ * Returns whether an object leads to a circular reference, other than one through itself or through
+ * the objects that are being traversed
  */
-function getTraversableValues(item: object, options: DeeksOptions): object[] {
-    const traverseArrays = options.arrayIndexesAsKeys || options.expandArrayObjects;
+function leadsToCircularReference(object: object, options: DeeksOptions, state: TraversalState): boolean {
+    let path = state.circularPaths.get(object);
 
-    return Object.values(item).filter((value) => typeof value === 'object' && value !== null &&
-        (Array.isArray(item) || (Array.isArray(value) ? traverseArrays : options.expandNestedObjects)));
+    // Searching again is only needed if the last one that was found is being traversed
+    if (!path || utils.intersects(path, state.active)) {
+        path = utils.findCircularPath(object, (item) => getTraversableObjects(item, options), state.active);
+        if (path) {
+            state.circularPaths.set(object, path);
+        }
+    }
+    return !!path;
+}
+
+/**
+ * Returns the objects that are traversed next from an object, with the provided options
+ */
+function getTraversableObjects(object: object, options: DeeksOptions): object[] {
+    return Object.values(object).flatMap((value) => {
+        if (!Array.isArray(value)) {
+            return options.expandNestedObjects && isObject(value) ? [value] : [];
+        } else if (options.arrayIndexesAsKeys) {
+            return value.filter((item) => isObject(item) && !Array.isArray(item));
+        }
+        return options.expandArrayObjects ? value.filter(isObject) : [];
+    });
+}
+
+function isObject(value: unknown): value is object {
+    return typeof value === 'object' && value !== null;
 }
 
 function generateDeepKeysList(heading: string, data: Record<string, unknown>, options: DeeksOptions, state: TraversalState, parent: Traversal): string[] {
     const result: string[] = [];
+    // Different paths only result in the same key if a key in them is empty or has a dot
+    let hasAmbiguousKeys = false;
 
     // Iterative recursion simulation using an explicit stack of frames so we preserve
     // left-to-right processing order (matching the recursive implementation).
@@ -132,6 +162,7 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
 
         const currentKey = frame.keys[frame.i++];
         const value = frame.obj[currentKey];
+        hasAmbiguousKeys ||= !currentKey || currentKey.includes('.');
         const keyName = buildKeyName(frame.basePath, escapeNestedDotsIfSpecified(currentKey, options));
 
         // If nested document or array-as-object via arrayIndexesAsKeys, descend (push new frame)
@@ -171,7 +202,8 @@ function generateDeepKeysList(heading: string, data: Record<string, unknown>, op
         }
     }
 
-    return utils.unique(result) as string[];
+    // Comparing the keys takes a lot of memory if they are very long
+    return hasAmbiguousKeys ? utils.unique(result) as string[] : result;
 }
 
 /**
